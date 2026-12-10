@@ -230,81 +230,117 @@ def handle_ping(_envelope: MCPEnvelope) -> MCPEnvelope:
 # ---------------------------------------------------------------------------
 
 
+def _create_error_envelope(code: int, message: str) -> MCPEnvelope:
+    """Create an error MCP envelope."""
+    return MCPEnvelope(type="error", payload={"code": code, "message": message})
+
+
+def _dispatch_message(
+    envelope: MCPEnvelope,
+    submit_handler: LessonSubmitPort,
+    fts_adapter: SqliteFTS5Port,
+    gate_adapter: PartitionGatePort,
+    mcp: StdioMCP,
+) -> None:
+    """Dispatch a message to the appropriate handler and send response."""
+    mtype = envelope.type
+
+    if mtype == MCPType.LESSON_SUBMIT:
+        response = handle_lesson_submit(envelope, submit_handler)
+        if response is not None:
+            mcp.send(response)
+
+    elif mtype == MCPType.LESSON_SEARCH:
+        response = handle_lesson_search(envelope, fts_adapter, gate_adapter)
+        if response is not None:
+            mcp.send(response)
+
+    elif mtype == MCPType.PING:
+        response = handle_ping(envelope)
+        mcp.send(response)
+
+    elif mtype == "shutdown":
+        raise KeyboardInterrupt  # Signal to break main loop
+
+    elif mtype in ("notification", ""):
+        # No response needed for notifications
+        pass
+
+    else:
+        # Unknown message type
+        response = _create_error_envelope(-32601, f"Unknown method: {mtype}")
+        mcp.send(response)
+
+
+def _initialize_adapters() -> tuple[MinimalFernetCryptoAdapter, SqliteFTS5Adapter, PartitionGateAdapter]:
+    """Initialize all adapters."""
+    return (
+        MinimalFernetCryptoAdapter(),
+        SqliteFTS5Adapter(),
+        PartitionGateAdapter(),
+    )
+
+
+def _initialize_handlers(
+    crypto: MinimalFernetCryptoAdapter,
+    fts: SqliteFTS5Adapter,
+    gate: PartitionGateAdapter,
+) -> tuple[StdioMCPIO, LessonSubmitImpl]:
+    """Initialize driver ports."""
+    mcp = StdioMCPIO()
+    submit_handler = LessonSubmitImpl(crypto, fts, gate)
+    return mcp, submit_handler
+
+
+def _send_startup_notification() -> None:
+    """Send startup notification to stdout."""
+    sys.stdout.write('{"type": "system", "status": "ready", "version": "2.0"}\n')
+    sys.stdout.flush()
+
+
+def _process_envelope(
+    envelope: MCPEnvelope,
+    submit_handler: LessonSubmitPort,
+    fts_adapter: SqliteFTS5Port,
+    gate_adapter: PartitionGateAdapter,
+    mcp: StdioMCP,
+) -> None:
+    """Process a single envelope and send response."""
+    try:
+        _dispatch_message(envelope, submit_handler, fts_adapter, gate_adapter, mcp)
+    except KeyboardInterrupt:
+        raise
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError, OSError) as e:
+        # Unexpected error - send error response and continue
+        try:
+            err_envelope = _create_error_envelope(-32603, f"Internal error: {e}")
+            mcp.send(err_envelope)
+        except (OSError, ValueError):
+            # If we can't even send the error, give up
+            raise KeyboardInterrupt
+
+
 def main() -> None:
     """Main entry point: stdio JSON-RPC 2.0 MCP server loop.
 
     Initializes adapters and handles incoming MCP messages from stdio.
     All output is strict JSON to satisfy [INV-STDOUT-JSON].
     """
-    # Initialize adapters
-    crypto_adapter = MinimalFernetCryptoAdapter()
-    fts_adapter = SqliteFTS5Adapter()
-    gate_adapter = PartitionGateAdapter()
+    crypto_adapter, fts_adapter, gate_adapter = _initialize_adapters()
+    mcp, submit_handler = _initialize_handlers(crypto_adapter, fts_adapter, gate_adapter)
 
-    # Initialize driver ports
-    mcp = StdioMCPIO()
-    submit_handler = LessonSubmitImpl(crypto_adapter, fts_adapter, gate_adapter)
-
-    # Send startup notification
-    sys.stdout.write('{"type": "system", "status": "ready", "version": "2.0"}\n')
-    sys.stdout.flush()
+    _send_startup_notification()
 
     # Main loop
     try:
         while True:
             try:
                 envelope = mcp.receive()
-
-                # Dispatch by message type
-                mtype = envelope.type
-
-                if mtype == MCPType.LESSON_SUBMIT:
-                    response = handle_lesson_submit(envelope, submit_handler)
-                    if response is not None:
-                        mcp.send(response)
-
-                elif mtype == MCPType.LESSON_SEARCH:
-                    response = handle_lesson_search(envelope, fts_adapter, gate_adapter)
-                    if response is not None:
-                        mcp.send(response)
-
-                elif mtype == MCPType.PING:
-                    response = handle_ping(envelope)
-                    mcp.send(response)
-
-                elif mtype == "shutdown":
-                    break
-
-                elif mtype in ("notification", ""):
-                    # No response needed for notifications
-                    pass
-
-                else:
-                    # Unknown message type
-                    response = MCPEnvelope(
-                        type="error",
-                        payload={
-                            "code": -32601,
-                            "message": f"Unknown method: {mtype}",
-                        },
-                    )
-                    mcp.send(response)
-
+                _process_envelope(envelope, submit_handler, fts_adapter, gate_adapter, mcp)
             except EOFError:
                 break
             except KeyboardInterrupt:
                 break
-            except (ValueError, KeyError, TypeError, json.JSONDecodeError, OSError) as e:
-                # Unexpected error - send error response and continue
-                try:
-                    err_envelope = MCPEnvelope(
-                        type="error",
-                        payload={"code": -32603, "message": f"Internal error: {e}"},
-                    )
-                    mcp.send(err_envelope)
-                except (OSError, ValueError):
-                    # If we can't even send the error, give up
-                    break
     finally:
         # Ensure FTS adapter is closed on exit
         fts_adapter.close()

@@ -162,7 +162,7 @@ def test_lesson_dto_invalid_partition():
             id="x",
             title="T",
             content="C",
-            partition="invalid",  # type: ignore[arg-type]
+            partition=Partition.from_str("invalid"),  # This will raise ValueError
             zar_cents=100,
             pii_blob=b"x",
         )
@@ -771,6 +771,7 @@ def test_handle_lesson_search_partition_gate():
         env = MCPEnvelope(type="lesson-search", payload={"term": "secret"})
         response = handle_lesson_search(env, fts, gate)
         assert response is not None
+        assert response.payload is not None
         assert len(response.payload["results"]) == 1
 
         # Search with OSS partition filter should NOT find it
@@ -779,6 +780,7 @@ def test_handle_lesson_search_partition_gate():
         )
         response_oss = handle_lesson_search(env_oss, fts, gate)
         assert response_oss is not None
+        assert response_oss.payload is not None
         assert len(response_oss.payload["results"]) == 0
 
         fts.close()
@@ -1029,27 +1031,36 @@ def test_lesson_submit_impl_storage_error():
 def test_handle_lesson_submit_exception():
     """Test handle_lesson_submit handles exceptions."""
     # Create a submit that will raise an exception
-    class BadSubmit:
-        def submit_lesson(self, lesson):
+    class BadSubmit(LessonSubmitPort):
+        def submit_lesson(self, lesson):  # type: ignore[override]
             raise ValueError("boom")
 
     env = MCPEnvelope(type="lesson-submit", payload={})
     response = handle_lesson_submit(env, BadSubmit())
     assert response is not None
     assert response.type == "error"
+    assert response.payload is not None
     assert response.payload["code"] == -32603
 
 
 def test_handle_lesson_search_exception():
     """Test handle_lesson_search handles exceptions."""
-    class BadFTS:
+    from pc_agent_memory_lite.ports import SqliteFTS5Port
+    from pc_agent_memory_lite.domain import LessonDTO
+
+    class BadFTS(SqliteFTS5Port):
         def search(self, term, partition=None):
             raise ValueError("search boom")
+        def store(self, lesson: LessonDTO) -> None:
+            pass
+        def close(self) -> None:
+            pass
 
     env = MCPEnvelope(type="lesson-search", payload={"term": "test"})
     response = handle_lesson_search(env, BadFTS(), PartitionGateAdapter())
     assert response is not None
     assert response.type == "error"
+    assert response.payload is not None
     assert response.payload["code"] == -32603
 
 
@@ -1082,6 +1093,7 @@ def test_main_loop_unknown_method():
         )
         # Just verify the error envelope structure
         assert response.type == "error"
+        assert response.payload is not None
         assert response.payload["code"] == -32601
 
         fts.close()
@@ -1135,9 +1147,15 @@ def test_fts_adapter_close_in_finally():
 
 def test_lesson_submit_impl_crypto_encrypt_error():
     """Test LessonSubmitImpl handles crypto encrypt error."""
-    class BadCrypto:
-        def encrypt(self, pii):
+    from pc_agent_memory_lite.ports import FernetCryptoPort
+
+    class BadCrypto(FernetCryptoPort):
+        def encrypt(self, pii: bytes) -> bytes:
             raise ValueError("encrypt failed")
+        def decrypt(self, token: bytes) -> bytes:
+            return b""
+        def rotate_key(self) -> None:
+            pass
 
     with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
         db_path = tmp.name
@@ -1188,6 +1206,7 @@ def test_handle_lesson_submit_invalid_payload():
         response = handle_lesson_submit(env, submit)
         assert response is not None
         assert response.type == "error"
+        assert response.payload is not None
         assert response.payload["code"] == -32603
 
         fts.close()
@@ -1216,6 +1235,7 @@ def test_handle_lesson_search_invalid_payload():
         response = handle_lesson_search(env, fts, gate)
         assert response is not None
         assert response.type == "error"
+        assert response.payload is not None
         assert response.payload["code"] == -32603
 
         fts.close()
@@ -1263,6 +1283,7 @@ def test_main_loop_dispatch_lesson_submit():
         response = handle_lesson_submit(env, submit)
         assert response is not None
         assert response.type == "lesson-submit-response"
+        assert response.payload is not None
         assert response.payload["success"] is True
 
         fts.close()
@@ -1303,6 +1324,7 @@ def test_main_loop_dispatch_lesson_search():
         response = handle_lesson_search(env, fts, gate)
         assert response is not None
         assert response.type == "lesson-search-response"
+        assert response.payload is not None
         assert len(response.payload["results"]) == 1
 
         fts.close()
@@ -1372,6 +1394,7 @@ def test_main_loop_exception_handling():
             payload={"code": -32603, "message": f"Internal error: {e}"},
         )
         assert err_envelope.type == "error"
+        assert err_envelope.payload is not None
         assert err_envelope.payload["code"] == -32603
         assert "test error" in err_envelope.payload["message"]
 
@@ -1485,7 +1508,7 @@ def test_main_function_keyboard_interrupt():
     try:
         # Create input that will cause KeyboardInterrupt after first read
         class InterruptingStdin(io.StringIO):
-            def readline(self):
+            def readline(self, size: int = -1):
                 raise KeyboardInterrupt()
 
         old_stdin = sys.stdin

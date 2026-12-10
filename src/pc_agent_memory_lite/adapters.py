@@ -13,6 +13,7 @@ import hashlib
 import hmac as hmac_mod
 import os
 import sqlite3
+import tempfile
 
 from .domain import LessonDTO, Partition
 from .ports import FernetCryptoPort, PartitionGatePort, SqliteFTS5Port
@@ -20,6 +21,11 @@ from .ports import FernetCryptoPort, PartitionGatePort, SqliteFTS5Port
 # ---------------------------------------------------------------------------
 # SqliteFTS5Adapter
 # ---------------------------------------------------------------------------
+
+
+def _default_db_path() -> str:
+    """Get default database path in system temp directory."""
+    return os.path.join(tempfile.gettempdir(), "pc_agent_memory_lite.db")
 
 
 class SqliteFTS5Adapter(SqliteFTS5Port):
@@ -30,7 +36,7 @@ class SqliteFTS5Adapter(SqliteFTS5Port):
     Partition gating is enforced at the adapter level.
     """
 
-    _db_path: str = "/tmp/pc_agent_memory_lite.db"
+    _db_path: str = _default_db_path()
 
     def __init__(self, db_path: str | None = None) -> None:
         if db_path is not None:

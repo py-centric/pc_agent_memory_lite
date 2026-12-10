@@ -51,31 +51,44 @@ class LessonDTO:
     pii_blob: bytes  # PII data, encrypted via Fernet
     ts: int = field(default_factory=lambda: int(__import__("time").time()))
 
-    def __post_init__(
-        self,
-    ) -> None:
+    # Validation constants
+    _MAX_ZAR_CENTS = 781000
+    _VALID_PARTITIONS = (Partition.OSS, Partition.PROPRIETARY)
+
+    def __post_init__(self) -> None:
         """Validate invariants after construction."""
+        self._validate_id()
+        self._validate_title()
+        self._validate_content()
+        self._validate_zar_cents()
+        self._validate_partition()
+        self._validate_pii_blob()
+
+    def _validate_id(self) -> None:
         if not self.id or not self.id.strip():
-            msg = "Lesson id must not be empty"
-            raise ValueError(msg)
+            raise ValueError("Lesson id must not be empty")
+
+    def _validate_title(self) -> None:
         if not self.title or not self.title.strip():
-            msg = "Lesson title must not be empty"
-            raise ValueError(msg)
+            raise ValueError("Lesson title must not be empty")
+
+    def _validate_content(self) -> None:
         if not self.content:
-            msg = "Lesson content must not be empty"
-            raise ValueError(msg)
+            raise ValueError("Lesson content must not be empty")
+
+    def _validate_zar_cents(self) -> None:
         if self.zar_cents < 0:
-            msg = "ZAR cents must be non-negative"
-            raise ValueError(msg)
-        if self.zar_cents > 781000:
-            msg = "ZAR cents must not exceed 781000 (R7810/mo ceiling)"
-            raise ValueError(msg)
-        if self.partition not in (Partition.OSS, Partition.PROPRIETARY):
-            msg = "Partition must be oss or proprietary"
-            raise ValueError(msg)
+            raise ValueError("ZAR cents must be non-negative")
+        if self.zar_cents > self._MAX_ZAR_CENTS:
+            raise ValueError(f"ZAR cents must not exceed {self._MAX_ZAR_CENTS} (R7810/mo ceiling)")
+
+    def _validate_partition(self) -> None:
+        if self.partition not in self._VALID_PARTITIONS:
+            raise ValueError("Partition must be oss or proprietary")
+
+    def _validate_pii_blob(self) -> None:
         if not self.pii_blob:
-            msg = "PII blob must not be empty"
-            raise ValueError(msg)
+            raise ValueError("PII blob must not be empty")
 
     def blind_index(self) -> str:
         """Compute SHA-256 blind index for searchable encryption.
