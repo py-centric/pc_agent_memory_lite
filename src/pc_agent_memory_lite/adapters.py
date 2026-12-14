@@ -71,8 +71,11 @@ class SqliteFTS5Adapter(SqliteFTS5Port):
     def store(self, lesson: LessonDTO) -> None:
         """Store a lesson in the SQLite FTS5 backend.
 
-        Acquires a transaction; the lesson is indexed for full-text search.
-        Partition gating is enforced by the caller (PartitionGateAdapter).
+        Idempotent: any existing row with the same lesson_id is removed first
+        so repeated writes supersede rather than duplicate (session receipt
+        deduplication / supersession). Acquires a transaction; the lesson is
+        indexed for full-text search. Partition gating is enforced by the
+        caller (PartitionGateAdapter).
         """
         if self._conn is None:
             msg = "Database not initialized"
@@ -81,9 +84,12 @@ class SqliteFTS5Adapter(SqliteFTS5Port):
         # Blind index value for searchable encryption
         blind_idx = lesson.blind_index()
 
+        # Supersede any previous version of this lesson id before inserting
+        self._conn.execute("DELETE FROM lessons WHERE lesson_id = ?", (lesson.id,))
+
         self._conn.execute(
             """
-            INSERT OR REPLACE INTO lessons
+            INSERT INTO lessons
             (lesson_id, title, content, partition, zar_cents, pii_blob, ts, blind_index)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,

@@ -1046,7 +1046,6 @@ def test_handle_lesson_submit_exception():
 def test_handle_lesson_search_exception():
     """Test handle_lesson_search handles exceptions."""
     from pc_agent_memory_lite.ports import SqliteFTS5Port
-    from pc_agent_memory_lite.domain import LessonDTO
 
     class BadFTS(SqliteFTS5Port):
         def search(self, term, partition=None):
